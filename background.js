@@ -85,7 +85,7 @@ async function trace(url) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 10000);
   try {
-    const res = await fetch(url, { cache: 'no-store', credentials: 'omit', redirect: 'follow', signal: ctrl.signal });
+    const res = await fetch(url, { cache: 'no-store', credentials: 'include', redirect: 'follow', signal: ctrl.signal });
     const headers = {};
     for (const k of CAPTURE_HEADERS) { const v = res.headers.get(k); if (v != null) headers[k] = v; }
     ctrl.abort(); // headers are all we need

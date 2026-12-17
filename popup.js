@@ -156,20 +156,66 @@ function renderRedirects(d, { nav, tabId }) {
     }));
   }
 
-  // X-Reason summary
+  // X-Reason summary — only when at least one response carries the header
   const xr = nav ? [...nav.hops, nav.final].filter((r) => r?.headers?.['x-reason']) : [];
-  out.push(card({
-    title: 'X-Reason header', neutral: true,
-    meta: xr.length ? `${xr.length} response${xr.length > 1 ? 's' : ''}` : '',
-    value: xr.length ? xr.map((r) => (xr.length > 1 || nav.hops.length ? `[${r.status}] ` : '') + r.headers['x-reason']).join('\n') : null,
-    copy: xr.map((r) => r.headers['x-reason']).join('\n'),
-  }));
+  if (xr.length) {
+    out.push(card({
+      title: 'X-Reason header', neutral: true,
+      meta: `${xr.length} response${xr.length > 1 ? 's' : ''}`,
+      value: xr.map((r) => (xr.length > 1 || nav.hops.length ? `[${r.status}] ` : '') + r.headers['x-reason']).join('\n'),
+      copy: xr.map((r) => r.headers['x-reason']).join('\n'),
+    }));
+  }
   return out;
 }
 
 // ---------- Overview ----------
 function renderOverview(d, ctx) {
-  const out = renderRedirects(d, ctx);
+  const out = [];
+
+  // Canonical
+  {
+    const cs = d.canonicals;
+    const c = cs[0];
+    const msgs = [];
+    if (!cs.length) msgs.push(['err', 'Missing <link rel="canonical">']);
+    else {
+      if (cs.length > 1) {
+        const distinct = new Set(cs.map((x) => x.resolved));
+        msgs.push(['err', `${cs.length} canonical tags${distinct.size > 1 ? ' pointing to different URLs' : ''} — Google may ignore them all`]);
+      }
+      if (!c.raw) msgs.push(['err', 'Canonical href is empty']);
+      else {
+        if (!isAbsolute(c.raw)) msgs.push(['warn', 'Relative URL — use an absolute URL']);
+        if (!c.inHead) msgs.push(['err', 'Canonical is outside <head>']);
+        let can = null;
+        try { can = new URL(c.resolved); } catch { msgs.push(['err', 'Canonical is not a valid URL']); }
+        if (can) {
+          const page = new URL(d.url);
+          if (page.protocol !== can.protocol) msgs.push(['warn', `Protocol mismatch (page ${page.protocol}, canonical ${can.protocol})`]);
+          if (page.host !== can.host) msgs.push(['warn', `Different host: ${can.host}`]);
+          if (normUrl(c.resolved) === normUrl(d.url)) msgs.push(['ok', 'Self-referencing canonical']);
+          else msgs.push(['warn', 'Canonicalised to a different URL — this page may not be indexed']);
+        }
+        const t = ctx.canonTrace;
+        if (t) {
+          const real = t.hops.filter((hp) => !isInternal(hp));
+          if (t.final.error) msgs.push(['warn', `Could not fetch canonical: ${t.final.error}`]);
+          else if (real.length) msgs.push(['err', `Canonical URL redirects (${real.map((hp) => hp.status).join(' → ')}) to ${t.final.url}`]);
+          else if (t.final.status === 401 || t.final.status === 403) msgs.push(['warn', `Canonical URL returned ${t.final.status} — needs authentication (log in to the site or basic auth, then reload)`]);
+          else if (t.final.status !== 200) msgs.push(['err', `Canonical URL returns ${t.final.status}`]);
+          else msgs.push(['ok', t.reused ? 'Canonical URL returns 200 (same as this page load)' : 'Canonical URL returns 200']);
+          if (t.final.headers['x-reason']) msgs.push(['warn', `Canonical X-Reason: ${t.final.headers['x-reason']}`]);
+        }
+      }
+    }
+    const t = ctx.canonTrace;
+    const showChain = t && (t.final.error || t.hops.length || t.final.status !== 200 || t.final.headers['x-reason']);
+    out.push(card({ title: 'Canonical', value: c?.resolved ?? null, msgs, copy: c?.resolved, extra: showChain ? chainView(t) : null }));
+  }
+
+  out.push(...renderRedirects(d, ctx));
+
 
   // Title
   {
@@ -202,47 +248,6 @@ function renderOverview(d, ctx) {
     }
     out.push(card({ title: 'Meta description', meta: text ? `${text.length} chars` : '', value: text, msgs, copy: text }));
   }
-
-  // Canonical
-  {
-    const cs = d.canonicals;
-    const c = cs[0];
-    const msgs = [];
-    if (!cs.length) msgs.push(['err', 'Missing <link rel="canonical">']);
-    else {
-      if (cs.length > 1) {
-        const distinct = new Set(cs.map((x) => x.resolved));
-        msgs.push(['err', `${cs.length} canonical tags${distinct.size > 1 ? ' pointing to different URLs' : ''} — Google may ignore them all`]);
-      }
-      if (!c.raw) msgs.push(['err', 'Canonical href is empty']);
-      else {
-        if (!isAbsolute(c.raw)) msgs.push(['warn', 'Relative URL — use an absolute URL']);
-        if (!c.inHead) msgs.push(['err', 'Canonical is outside <head>']);
-        let can = null;
-        try { can = new URL(c.resolved); } catch { msgs.push(['err', 'Canonical is not a valid URL']); }
-        if (can) {
-          const page = new URL(d.url);
-          if (page.protocol !== can.protocol) msgs.push(['warn', `Protocol mismatch (page ${page.protocol}, canonical ${can.protocol})`]);
-          if (page.host !== can.host) msgs.push(['warn', `Different host: ${can.host}`]);
-          if (normUrl(c.resolved) === normUrl(d.url)) msgs.push(['ok', 'Self-referencing canonical']);
-          else msgs.push(['warn', 'Canonicalised to a different URL — this page may not be indexed']);
-        }
-        const t = ctx.canonTrace;
-        if (t) {
-          const real = t.hops.filter((hp) => !isInternal(hp));
-          if (t.final.error) msgs.push(['warn', `Could not fetch canonical: ${t.final.error}`]);
-          else if (real.length) msgs.push(['err', `Canonical URL redirects (${real.map((hp) => hp.status).join(' → ')}) to ${t.final.url}`]);
-          else if (t.final.status !== 200) msgs.push(['err', `Canonical URL returns ${t.final.status}`]);
-          else msgs.push(['ok', 'Canonical URL returns 200']);
-          if (t.final.headers['x-reason']) msgs.push(['warn', `Canonical X-Reason: ${t.final.headers['x-reason']}`]);
-        }
-      }
-    }
-    const t = ctx.canonTrace;
-    const showChain = t && (t.final.error || t.hops.length || t.final.status !== 200 || t.final.headers['x-reason']);
-    out.push(card({ title: 'Canonical', value: c?.resolved ?? null, msgs, copy: c?.resolved, extra: showChain ? chainView(t) : null }));
-  }
-
 
   // Robots
   {
@@ -430,10 +435,16 @@ document.querySelectorAll('#tabs button').forEach((b) => b.addEventListener('cli
   }
 
   const canon = data.canonicals[0]?.resolved;
-  const [nav, canonTrace] = await Promise.all([
-    chrome.runtime.sendMessage({ type: 'getNav', tabId: tab.id }),
-    canon && isAbsolute(canon) ? chrome.runtime.sendMessage({ type: 'trace', url: canon.split('#')[0] }) : null,
-  ]);
+  const nav = await chrome.runtime.sendMessage({ type: 'getNav', tabId: tab.id });
+  let canonTrace = null;
+  if (canon && isAbsolute(canon)) {
+    // Self-referencing canonical: reuse what the browser actually got for this page.
+    if (nav?.final && !nav.final.error && normUrl(canon) === normUrl(nav.final.url)) {
+      canonTrace = { startUrl: canon, hops: [], final: nav.final, reused: true };
+    } else {
+      canonTrace = await chrome.runtime.sendMessage({ type: 'trace', url: canon.split('#')[0] });
+    }
+  }
   const ctx = { nav, canonTrace, tabId: tab.id };
 
   const panels = { overview: renderOverview, social: renderSocial, schema: renderSchema };
