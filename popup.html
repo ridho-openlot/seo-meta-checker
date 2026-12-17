@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>SEO Meta Checker</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <div class="url" id="url">Loading…</div>
+    <div class="summary" id="summary"></div>
+  </header>
+  <nav id="tabs">
+    <button data-tab="overview" class="active">Overview</button>
+    <button data-tab="social">Social</button>
+    <button data-tab="schema">Schema</button>
+  </nav>
+  <main>
+    <section id="overview" class="panel active"></section>
+    <section id="social" class="panel"></section>
+    <section id="schema" class="panel"></section>
+  </main>
+  <script src="extract.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
