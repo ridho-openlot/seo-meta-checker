@@ -58,9 +58,9 @@ function worst(msgs) {
   return 'ok';
 }
 
-function card({ title, meta, value, msgs = [], extra, copy }) {
+function card({ title, meta, value, msgs = [], extra, copy, neutral }) {
   const status = worst(msgs);
-  tally[status]++;
+  if (!neutral) tally[status]++;
   const empty = value == null || value === '';
   return h('div', { class: 'item' },
     h('div', { class: 'item-head' },
@@ -87,9 +87,89 @@ const normUrl = (u) => {
 };
 const isAbsolute = (u) => /^https?:\/\//i.test(u || '');
 
-// ---------- Overview ----------
-function renderOverview(d) {
+// ---------- Redirects ----------
+const isInternal = (hp) => /internal redirect/i.test(hp.statusLine || '') || (hp.status === 307 && !hp.headers?.server && !hp.headers?.location);
+const statusClass = (n) => (n >= 200 && n < 300 ? 'ok' : n >= 300 && n < 400 ? 'warn' : 'err');
+const HEADER_LABELS = { 'x-reason': 'X-Reason', 'x-redirect-by': 'X-Redirect-By', 'x-robots-tag': 'X-Robots-Tag' };
+
+function chainView(rec) {
+  const rows = [...rec.hops.map((hp) => ({ ...hp, isHop: true })), rec.final].filter(Boolean);
+  return h('div', { class: 'chain' }, rows.map((r) => {
+    const label = r.error ? 'ERR' : r.isHop && isInternal(r) ? 'HSTS' : String(r.status);
+    const cls = r.error ? 'err' : r.isHop && isInternal(r) ? 'muted' : statusClass(r.status);
+    const extras = Object.entries(HEADER_LABELS).filter(([k]) => r.headers?.[k]).map(([k, l]) =>
+      h('div', { class: 'hdr' + (k === 'x-reason' ? ' xr' : '') }, h('b', {}, l + ': '), r.headers[k]));
+    return h('div', { class: 'hop' },
+      h('span', { class: 'status s-' + cls }, label),
+      h('div', { class: 'hop-body' },
+        h('div', { class: 'hop-url' }, r.url),
+        r.isHop ? h('div', { class: 'meta' }, '→ ' + r.redirectUrl) : null,
+        r.error ? h('div', { class: 'meta c-err' }, r.error) : null,
+        extras));
+  }));
+}
+
+function reloadBtn(tabId) {
+  return h('button', {
+    class: 'copy', onclick: (e) => {
+      e.target.textContent = 'Reloading…';
+      chrome.tabs.onUpdated.addListener((id, info) => { if (id === tabId && info.status === 'complete') location.reload(); });
+      chrome.tabs.reload(tabId, { bypassCache: true });
+    },
+  }, 'Reload page & re-check');
+}
+
+function redirectMsgs(rec) {
+  const msgs = [];
+  const real = rec.hops.filter((hp) => !isInternal(hp));
+  rec.hops.forEach((hp) => {
+    if (isInternal(hp)) msgs.push(['ok', 'Browser upgraded http → https internally (HSTS)']);
+    else if (hp.status === 301 || hp.status === 308) msgs.push(['warn', `${hp.status} permanent redirect from ${hp.url}`]);
+    else msgs.push(['warn', `${hp.status} temporary redirect from ${hp.url} — use 301 if the move is permanent`]);
+  });
+  if (real.length > 1) msgs.push(['warn', `Redirect chain of ${real.length} hops — link straight to the final URL`]);
+  const f = rec.final;
+  if (f?.error) msgs.push(['err', `Request failed: ${f.error}`]);
+  else if (f && f.status >= 400) msgs.push(['err', `Final response is ${f.status}`]);
+  else if (f && !real.length) msgs.push(['ok', `${f.status} — no redirects`]);
+  return msgs;
+}
+
+function renderRedirects(d, { nav, tabId }) {
   const out = [];
+  if (!nav || !nav.final) {
+    out.push(card({
+      title: 'Redirects & status',
+      msgs: [['warn', 'No navigation data for this tab yet (page loaded before the extension, or from back/forward cache)']],
+      extra: h('div', { style: 'margin-top:6px' }, reloadBtn(tabId)),
+    }));
+  } else {
+    const msgs = redirectMsgs(nav);
+    if (normUrl(nav.final.url) !== normUrl(d.url)) msgs.push(['warn', 'URL changed since load (client-side navigation) — reload to re-check']);
+    if (nav.final.fromCache) msgs.push(['warn', 'Served from browser cache — reload to see live headers']);
+    d.metaRefresh.forEach((c) => msgs.push(['warn', `Meta refresh redirect: ${c}`]));
+    const real = nav.hops.filter((hp) => !isInternal(hp)).length;
+    out.push(card({
+      title: 'Redirects & status',
+      meta: real ? `${real} redirect${real > 1 ? 's' : ''}` : `${nav.final.status || 'ERR'}`,
+      msgs, extra: h('div', {}, chainView(nav), h('div', { style: 'margin-top:6px' }, reloadBtn(tabId))),
+    }));
+  }
+
+  // X-Reason summary
+  const xr = nav ? [...nav.hops, nav.final].filter((r) => r?.headers?.['x-reason']) : [];
+  out.push(card({
+    title: 'X-Reason header', neutral: true,
+    meta: xr.length ? `${xr.length} response${xr.length > 1 ? 's' : ''}` : '',
+    value: xr.length ? xr.map((r) => (xr.length > 1 || nav.hops.length ? `[${r.status}] ` : '') + r.headers['x-reason']).join('\n') : null,
+    copy: xr.map((r) => r.headers['x-reason']).join('\n'),
+  }));
+  return out;
+}
+
+// ---------- Overview ----------
+function renderOverview(d, ctx) {
+  const out = renderRedirects(d, ctx);
 
   // Title
   {
@@ -147,10 +227,22 @@ function renderOverview(d) {
           if (normUrl(c.resolved) === normUrl(d.url)) msgs.push(['ok', 'Self-referencing canonical']);
           else msgs.push(['warn', 'Canonicalised to a different URL — this page may not be indexed']);
         }
+        const t = ctx.canonTrace;
+        if (t) {
+          const real = t.hops.filter((hp) => !isInternal(hp));
+          if (t.final.error) msgs.push(['warn', `Could not fetch canonical: ${t.final.error}`]);
+          else if (real.length) msgs.push(['err', `Canonical URL redirects (${real.map((hp) => hp.status).join(' → ')}) to ${t.final.url}`]);
+          else if (t.final.status !== 200) msgs.push(['err', `Canonical URL returns ${t.final.status}`]);
+          else msgs.push(['ok', 'Canonical URL returns 200']);
+          if (t.final.headers['x-reason']) msgs.push(['warn', `Canonical X-Reason: ${t.final.headers['x-reason']}`]);
+        }
       }
     }
-    out.push(card({ title: 'Canonical', value: c?.resolved ?? null, msgs, copy: c?.resolved }));
+    const t = ctx.canonTrace;
+    const showChain = t && (t.final.error || t.hops.length || t.final.status !== 200 || t.final.headers['x-reason']);
+    out.push(card({ title: 'Canonical', value: c?.resolved ?? null, msgs, copy: c?.resolved, extra: showChain ? chainView(t) : null }));
   }
+
 
   // Robots
   {
@@ -337,11 +429,18 @@ document.querySelectorAll('#tabs button').forEach((b) => b.addEventListener('cli
     return;
   }
 
+  const canon = data.canonicals[0]?.resolved;
+  const [nav, canonTrace] = await Promise.all([
+    chrome.runtime.sendMessage({ type: 'getNav', tabId: tab.id }),
+    canon && isAbsolute(canon) ? chrome.runtime.sendMessage({ type: 'trace', url: canon.split('#')[0] }) : null,
+  ]);
+  const ctx = { nav, canonTrace, tabId: tab.id };
+
   const panels = { overview: renderOverview, social: renderSocial, schema: renderSchema };
   for (const [id, fn] of Object.entries(panels)) {
     const before = { ...tally };
     const panel = document.getElementById(id);
-    panel.replaceChildren(...fn(data));
+    panel.replaceChildren(...fn(data, ctx));
     const errs = tally.err - before.err, warns = tally.warn - before.warn;
     const btn = document.querySelector(`#tabs button[data-tab="${id}"]`);
     if (errs || warns) btn.append(' ', h('span', { class: errs ? 'c-err' : 'c-warn' }, `(${errs || warns})`));

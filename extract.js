@@ -65,8 +65,11 @@ function extractSeoData() {
 
   const h1s = [...document.querySelectorAll('h1')].map((h) => h.textContent.trim().replace(/\s+/g, ' ').slice(0, 200));
 
+  const metaRefresh = [...document.querySelectorAll('meta[http-equiv="refresh" i]')].map((el) => attr(el, 'content'));
+
   return {
     url: location.href,
+    metaRefresh,
     lang: document.documentElement.getAttribute('lang'),
     canonicals,
     titles,

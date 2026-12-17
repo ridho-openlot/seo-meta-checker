@@ -49,3 +49,13 @@ img.preview { max-width: 100%; max-height: 160px; margin-top: 6px; border-radius
 pre { margin: 6px 0 0; padding: 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; max-height: 220px; overflow: auto; font-size: 11px; white-space: pre; }
 details summary { cursor: pointer; color: var(--accent); font-size: 12px; margin-top: 6px; }
 .error-page { padding: 24px 14px; color: var(--muted); }
+
+/* Redirect chain */
+.chain { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; }
+.hop { display: flex; gap: 8px; align-items: flex-start; padding: 5px 6px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
+.status { flex: none; min-width: 38px; text-align: center; border-radius: 4px; font: 600 11px/18px ui-monospace, monospace; color: #fff; }
+.s-ok { background: var(--ok); } .s-warn { background: var(--warn); } .s-err { background: var(--err); } .s-muted { background: var(--muted); }
+.hop-body { min-width: 0; flex: 1; }
+.hop-url { word-break: break-all; font-size: 12px; }
+.hdr { font-size: 11px; color: var(--muted); word-break: break-word; }
+.hdr.xr { color: var(--accent); }
