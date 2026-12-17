@@ -169,6 +169,92 @@ function renderRedirects(d, { nav, tabId }) {
   return out;
 }
 
+// ---------- Robots ----------
+const VALUE_DIRECTIVES = ['max-snippet', 'max-image-preview', 'max-video-preview', 'unavailable_after'];
+const GOOGLE_AGENTS = ['*', 'googlebot'];
+
+// Parse a robots directive string into [{agent, directive, value}].
+// Header values may carry a user-agent prefix: "googlebot: noindex, otherbot: nofollow".
+function parseRobots(content, agent = '*') {
+  const out = [];
+  for (let tok of (content || '').split(',')) {
+    tok = tok.trim();
+    if (!tok) continue;
+    const m = tok.match(/^([^:]+):\s*(.*)$/);
+    if (m && !VALUE_DIRECTIVES.includes(m[1].trim().toLowerCase())) {
+      agent = m[1].trim().toLowerCase();
+      tok = m[2].trim();
+      if (!tok) continue;
+    }
+    const [dir, ...rest] = tok.split(':');
+    out.push({ agent, directive: dir.trim().toLowerCase(), value: rest.join(':').trim() || null });
+  }
+  return out;
+}
+
+function robotsBadges(list) {
+  const cls = (d) => (['noindex', 'nofollow', 'none'].includes(d) ? 'b-err'
+    : ['index', 'follow', 'all'].includes(d) ? 'b-ok' : '');
+  return h('div', {}, list.map((r) => h('span', { class: 'badge ' + cls(r.directive) },
+    (r.agent !== '*' ? r.agent + ': ' : '') + r.directive + (r.value ? ':' + r.value : ''))));
+}
+
+function robotsCard(d, ctx) {
+  const msgs = [];
+  const rows = [];
+  const all = [];
+
+  d.robots.forEach((m) => {
+    const parsed = parseRobots(m.content, m.name === 'robots' ? '*' : m.name);
+    all.push(...parsed);
+    rows.push([`<meta name="${m.name}">`, h('div', {}, m.content || '(empty)', robotsBadges(parsed))]);
+    if (!m.inHead) msgs.push(['warn', `<meta name="${m.name}"> is outside <head> — may be ignored`]);
+    if (!m.content) msgs.push(['warn', `<meta name="${m.name}"> has no content`]);
+  });
+
+  const headerVal = ctx.nav?.final?.headers?.['x-robots-tag'];
+  const headerParsed = headerVal ? parseRobots(headerVal) : [];
+  if (headerVal) {
+    all.push(...headerParsed);
+    rows.push(['X-Robots-Tag header', h('div', {}, headerVal, robotsBadges(headerParsed))]);
+  }
+
+  // Effective result for Google: the most restrictive directive wins.
+  const g = all.filter((r) => GOOGLE_AGENTS.includes(r.agent));
+  const has = (x) => g.some((r) => r.directive === x);
+  const noindex = has('noindex') || has('none');
+  const nofollow = has('nofollow') || has('none');
+  const effective = `${noindex ? 'noindex' : 'index'}, ${nofollow ? 'nofollow' : 'follow'}`;
+
+  if (noindex) {
+    const fromHeader = headerParsed.some((r) => GOOGLE_AGENTS.includes(r.agent) && ['noindex', 'none'].includes(r.directive));
+    msgs.push(['err', `noindex — Google will drop this page from search${fromHeader ? ' (set by X-Robots-Tag header)' : ''}`]);
+  }
+  if (nofollow) msgs.push(['warn', 'nofollow — Google won\'t follow links on this page']);
+  if (has('index') && noindex) msgs.push(['warn', 'Conflicting index and noindex — noindex wins']);
+  if (has('follow') && nofollow) msgs.push(['warn', 'Conflicting follow and nofollow — nofollow wins']);
+  if (has('nosnippet')) msgs.push(['warn', 'nosnippet — no text snippet in search results']);
+  if (g.some((r) => r.directive === 'max-snippet' && r.value === '0')) msgs.push(['warn', 'max-snippet:0 — no text snippet in search results']);
+  if (has('noimageindex')) msgs.push(['warn', 'noimageindex — images won\'t be indexed']);
+  const ua = g.find((r) => r.directive === 'unavailable_after');
+  if (ua) msgs.push(['warn', `unavailable_after: ${ua.value} — removed from search after this date`]);
+
+  const others = [...new Set(all.filter((r) => !GOOGLE_AGENTS.includes(r.agent) && ['noindex', 'none'].includes(r.directive)).map((r) => r.agent))];
+  if (others.length) msgs.push(['warn', `noindex for other crawlers: ${others.join(', ')}`]);
+
+  if (!all.length) msgs.push(['ok', 'No robots meta or X-Robots-Tag — defaults to index, follow']);
+  else if (!noindex && !nofollow) msgs.push(['ok', 'Indexable and followable']);
+  if (!ctx.nav?.final) msgs.push(['warn', 'X-Robots-Tag header not checked — reload the page to capture headers']);
+
+  return card({
+    title: 'Robots',
+    meta: 'Google: ' + effective,
+    value: effective,
+    msgs,
+    extra: rows.length ? kvTable(rows) : null,
+  });
+}
+
 // ---------- Overview ----------
 function renderOverview(d, ctx) {
   const out = [];
@@ -250,16 +336,8 @@ function renderOverview(d, ctx) {
   }
 
   // Robots
-  {
-    const msgs = [];
-    const text = d.robots.map((r) => `${r.name}: ${r.content}`).join('\n');
-    const all = d.robots.map((r) => (r.content || '').toLowerCase()).join(',');
-    if (/noindex/.test(all)) msgs.push(['err', 'Page is set to noindex']);
-    if (/nofollow/.test(all)) msgs.push(['warn', 'Links are nofollow']);
-    if (!d.robots.length) msgs.push(['ok', 'No robots meta (defaults to index, follow)']);
-    else if (!msgs.length) msgs.push(['ok', 'Indexable']);
-    out.push(card({ title: 'Robots', value: text || undefined, msgs }));
-  }
+  out.push(robotsCard(d, ctx));
+
 
   // H1
   {
@@ -414,6 +492,162 @@ function renderSchema(d) {
   return out;
 }
 
+// ---------- Cache / CloudFront ----------
+const CF_POPS = {
+  SYD: 'Sydney', MEL: 'Melbourne', BNE: 'Brisbane', PER: 'Perth', ADL: 'Adelaide', AKL: 'Auckland',
+  SIN: 'Singapore', NRT: 'Tokyo', HND: 'Tokyo', KIX: 'Osaka', HKG: 'Hong Kong', ICN: 'Seoul', TPE: 'Taipei',
+  CGK: 'Jakarta', KUL: 'Kuala Lumpur', BKK: 'Bangkok', MNL: 'Manila', BOM: 'Mumbai', DEL: 'Delhi',
+  LAX: 'Los Angeles', SFO: 'San Francisco', SEA: 'Seattle', IAD: 'Washington DC', JFK: 'New York',
+  EWR: 'Newark', ORD: 'Chicago', DFW: 'Dallas', ATL: 'Atlanta', MIA: 'Miami', YVR: 'Vancouver', YTO: 'Toronto',
+  LHR: 'London', FRA: 'Frankfurt', AMS: 'Amsterdam', CDG: 'Paris', DUB: 'Dublin', ARN: 'Stockholm', GRU: 'São Paulo',
+};
+const CACHE_HEADERS = ['age', 'cache-control', 'expires', 'date', 'last-modified', 'etag', 'vary', 'pragma', 'surrogate-control', 'cdn-cache-control'];
+const ORIGIN_CACHE_HEADERS = ['x-drupal-cache', 'x-drupal-dynamic-cache', 'x-varnish', 'x-cache-hits', 'cf-cache-status', 'x-proxy-cache', 'x-fastcgi-cache', 'x-nginx-cache'];
+
+function parseCacheControl(v) {
+  const out = {};
+  (v || '').split(',').forEach((p) => {
+    const [k, ...rest] = p.trim().split('=');
+    if (k) out[k.trim().toLowerCase()] = rest.length ? rest.join('=').trim().replace(/^"|"$/g, '') : true;
+  });
+  return out;
+}
+
+function fmtSecs(s) {
+  s = Math.round(Math.abs(s));
+  if (s < 60) return `${s}s`;
+  const d = Math.floor(s / 86400), hr = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  return [d && `${d}d`, hr && `${hr}h`, m && `${m}m`, !d && sec && `${sec}s`].filter(Boolean).join(' ');
+}
+
+function renderCache(d, { nav, tabId }) {
+  const out = [];
+  const f = nav?.final;
+  if (!f || f.error) {
+    out.push(card({
+      title: 'Response headers', neutral: true,
+      msgs: [['warn', f?.error ? `Request failed: ${f.error}` : 'No response captured for this tab yet — reload the page']],
+      extra: h('div', { style: 'margin-top:6px' }, reloadBtn(tabId)),
+    }));
+    return out;
+  }
+  const H = f.headers || {};
+  const reloadRow = h('div', { class: 'meta', style: 'margin-top:6px' },
+    f.time ? `Captured ${fmtSecs((Date.now() - f.time) / 1000)} ago · ` : '', reloadBtn(tabId));
+
+  // CloudFront
+  {
+    const xc = H['x-cache'] || '';
+    const isCF = /cloudfront/i.test(xc) || /cloudfront/i.test(H.via || '') || H['x-amz-cf-id'] || H['x-amz-cf-pop'];
+    const msgs = [];
+    const rows = [];
+    if (!isCF) {
+      msgs.push(['warn', 'No CloudFront headers on this response (x-cache, via, x-amz-cf-*)']);
+    } else {
+      const res = (xc.match(/^\s*(\w+)/) || [])[1] || '';
+      const map = {
+        hit: ['ok', 'Hit — served from the CloudFront edge cache'],
+        refreshhit: ['ok', 'RefreshHit — edge copy was stale, origin revalidated it (304)'],
+        miss: ['warn', 'Miss — fetched from origin (reload to see if the next request hits)'],
+        error: ['err', 'Error — CloudFront or the origin returned an error'],
+        limitexceeded: ['err', 'LimitExceeded — request blocked by a CloudFront limit'],
+        redirect: ['ok', 'Redirect — CloudFront issued the redirect itself'],
+        capacityexceeded: ['err', 'CapacityExceeded'],
+      };
+      msgs.push(map[res.toLowerCase()] || ['warn', `x-cache: ${xc || 'missing'}`]);
+      const pop = H['x-amz-cf-pop'];
+      const city = pop && CF_POPS[pop.slice(0, 3).toUpperCase()];
+      rows.push(['x-cache', xc || null]);
+      rows.push(['x-amz-cf-pop', pop ? pop + (city ? ` (${city})` : '') : null]);
+      rows.push(['x-amz-cf-id', H['x-amz-cf-id'] || '—']);
+      rows.push(['via', H.via || '—']);
+      if (H['server-timing']) rows.push(['server-timing', H['server-timing']]);
+    }
+    if (f.fromCache) msgs.push(['warn', 'This response came from the browser cache — headers (and Age) may be old. Reload to fetch fresh.']);
+    out.push(card({
+      title: 'CloudFront', meta: isCF ? (H['x-cache'] || '').replace(/ from cloudfront/i, '') : 'not detected',
+      msgs, extra: h('div', {}, rows.length ? kvTable(rows) : null, reloadRow),
+    }));
+  }
+
+  // Age & TTL
+  {
+    const msgs = [];
+    const cc = parseCacheControl(H['cache-control']);
+    const age = H.age != null ? parseInt(H.age, 10) : null;
+    const sMax = cc['s-maxage'] != null ? parseInt(cc['s-maxage'], 10) : null;
+    const max = cc['max-age'] != null ? parseInt(cc['max-age'], 10) : null;
+    const ttl = sMax ?? max;
+    const rows = [
+      ['Age', age != null ? `${age}s (${fmtSecs(age)})` : '— (not cached at edge, or first request)'],
+      ['Shared TTL', ttl != null ? `${ttl}s (${fmtSecs(ttl)}) from ${sMax != null ? 's-maxage' : 'max-age'}` : '—'],
+      ['Browser TTL', max != null ? `${max}s (${fmtSecs(max)})` : '—'],
+    ];
+    if (ttl != null && age != null) {
+      const left = ttl - age;
+      rows.push(['Edge TTL left', left >= 0 ? `${fmtSecs(left)}` : `expired ${fmtSecs(left)} ago`]);
+      if (left < 0) msgs.push(['warn', 'Age exceeds TTL — copy is stale (stale-while-revalidate, or CloudFront min TTL overrides)']);
+      else msgs.push(['ok', `Cached at edge for ${fmtSecs(age)}, ${fmtSecs(left)} remaining`]);
+    } else if (age != null) {
+      msgs.push(['ok', `Cached at edge for ${fmtSecs(age)} (TTL set by CloudFront policy)`]);
+    } else {
+      msgs.push(['warn', 'No Age header — response was not served from a shared cache']);
+    }
+    if (H.date) {
+      const skew = (f.time - Date.parse(H.date)) / 1000;
+      if (Math.abs(skew) > 120) rows.push(['Date', `${H.date} (${fmtSecs(skew)} ${skew > 0 ? 'old' : 'ahead'})`]);
+    }
+    out.push(card({ title: 'Age & TTL', meta: age != null ? `Age ${fmtSecs(age)}` : 'no Age', msgs, extra: kvTable(rows) }));
+  }
+
+  // Cache-Control & friends
+  {
+    const msgs = [];
+    const raw = H['cache-control'];
+    const cc = parseCacheControl(raw);
+    if (!raw) msgs.push(['warn', 'No Cache-Control — CloudFront falls back to the distribution default TTL']);
+    if (cc['no-store']) msgs.push(['warn', 'no-store — CloudFront will not cache this (unless min TTL > 0)']);
+    if (cc.private) msgs.push(['warn', 'private — shared caches like CloudFront should not store this']);
+    if (cc['no-cache']) msgs.push(['warn', 'no-cache — every request is revalidated with origin']);
+    if (cc['max-age'] === '0' && !cc['s-maxage']) msgs.push(['warn', 'max-age=0 with no s-maxage — not cached at the edge']);
+    if (cc['stale-while-revalidate']) msgs.push(['ok', `stale-while-revalidate=${cc['stale-while-revalidate']}s`]);
+    if (cc['stale-if-error']) msgs.push(['ok', `stale-if-error=${cc['stale-if-error']}s`]);
+    const vary = (H.vary || '').toLowerCase();
+    if (/\*|cookie|user-agent/.test(vary)) msgs.push(['warn', `Vary: ${H.vary} — splits the cache and lowers the hit ratio`]);
+    if (H['set-cookie']) msgs.push(['warn', 'Response sets a cookie']);
+    if (raw && !msgs.length) msgs.push(['ok', 'Cacheable']);
+
+    const ccRow = raw ? h('div', {}, raw, h('div', {}, Object.entries(cc).map(([k, v]) =>
+      h('span', { class: 'badge ' + (['no-store', 'private', 'no-cache'].includes(k) ? 'b-err' : ['public', 's-maxage', 'max-age'].includes(k) ? 'b-ok' : '') },
+        v === true ? k : `${k}=${v}`)))) : null;
+    const rows = [['cache-control', ccRow]];
+    CACHE_HEADERS.filter((k) => !['cache-control', 'age'].includes(k) && H[k]).forEach((k) => rows.push([k, H[k]]));
+    out.push(card({ title: 'Cache headers', msgs, extra: kvTable(rows), copy: CACHE_HEADERS.filter((k) => H[k]).map((k) => `${k}: ${H[k]}`).join('\n') }));
+  }
+
+  // Origin cache (Drupal, Varnish, etc.)
+  {
+    const present = ORIGIN_CACHE_HEADERS.filter((k) => H[k]);
+    if (present.length) {
+      out.push(card({
+        title: 'Origin cache', neutral: true,
+        msgs: present.map((k) => [/miss|uncacheable|bypass/i.test(H[k]) ? 'warn' : 'ok', `${k}: ${H[k]}`]),
+      }));
+    }
+  }
+
+  // All headers
+  {
+    const entries = Object.entries(H).sort(([a], [b]) => a.localeCompare(b));
+    out.push(card({
+      title: 'All response headers', neutral: true, meta: `${entries.length} · ${f.status} ${f.url}`,
+      copy: entries.map(([k, v]) => `${k}: ${v}`).join('\n'),
+      extra: h('details', {}, h('summary', {}, 'Show all'), kvTable(entries)),
+    }));
+  }
+  return out;
+}
+
 // ---------- Boot ----------
 document.querySelectorAll('#tabs button').forEach((b) => b.addEventListener('click', () => {
   document.querySelectorAll('#tabs button, .panel').forEach((x) => x.classList.remove('active'));
@@ -447,7 +681,7 @@ document.querySelectorAll('#tabs button').forEach((b) => b.addEventListener('cli
   }
   const ctx = { nav, canonTrace, tabId: tab.id };
 
-  const panels = { overview: renderOverview, social: renderSocial, schema: renderSchema };
+  const panels = { overview: renderOverview, social: renderSocial, schema: renderSchema, cache: renderCache };
   for (const [id, fn] of Object.entries(panels)) {
     const before = { ...tally };
     const panel = document.getElementById(id);

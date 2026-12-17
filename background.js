@@ -1,14 +1,12 @@
-// Records the redirect chain + selected response headers of every top-level
+// Records the redirect chain + all response headers of every top-level
 // navigation, and can trace an arbitrary URL (e.g. the canonical) on demand.
 
-// Response headers to capture on every hop (lower-case).
-const CAPTURE_HEADERS = ['x-reason', 'x-redirect-by', 'location', 'server', 'cache-control', 'x-robots-tag'];
-
+// All response headers, lower-cased; repeated headers are joined with ", ".
 const pickHeaders = (headers = []) => {
   const out = {};
   for (const { name, value } of headers) {
     const k = name.toLowerCase();
-    if (CAPTURE_HEADERS.includes(k)) out[k] = out[k] ? out[k] + ', ' + value : value;
+    out[k] = out[k] != null ? out[k] + ', ' + value : value;
   }
   return out;
 };
@@ -18,6 +16,7 @@ const hop = (d, extra = {}) => ({
   status: d.statusCode,
   statusLine: d.statusLine || '',
   headers: pickHeaders(d.responseHeaders),
+  time: d.timeStamp,
   ...extra,
 });
 
@@ -87,7 +86,7 @@ async function trace(url) {
   try {
     const res = await fetch(url, { cache: 'no-store', credentials: 'include', redirect: 'follow', signal: ctrl.signal });
     const headers = {};
-    for (const k of CAPTURE_HEADERS) { const v = res.headers.get(k); if (v != null) headers[k] = v; }
+    res.headers.forEach((v, k) => { headers[k.toLowerCase()] = v; });
     ctrl.abort(); // headers are all we need
     await new Promise((r) => setTimeout(r, 30)); // let late redirect events land
     return { startUrl: url, hops, final: { url: res.url, status: res.status, statusLine: res.statusText, headers } };

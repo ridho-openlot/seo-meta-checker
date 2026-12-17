@@ -59,3 +59,4 @@ details summary { cursor: pointer; color: var(--accent); font-size: 12px; margin
 .hop-url { word-break: break-all; font-size: 12px; }
 .hdr { font-size: 11px; color: var(--muted); word-break: break-word; }
 .hdr.xr { color: var(--accent); }
+.badge.b-ok { background: var(--ok); } .badge.b-err { background: var(--err); }

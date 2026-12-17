@@ -23,8 +23,10 @@ function extractSeoData() {
   const descriptions = descEls.map((el) => attr(el, 'content'));
 
   // Robots
-  const robots = [...document.querySelectorAll('meta[name="robots" i], meta[name="googlebot" i]')]
-    .map((el) => ({ name: attr(el, 'name'), content: attr(el, 'content') }));
+  const ROBOT_NAMES = /^(robots|googlebot(-news|-image|-video)?|google-extended|bingbot|msnbot|slurp|yandex|duckduckbot|baiduspider|applebot|gptbot)$/i;
+  const robots = [...document.querySelectorAll('meta[name]')]
+    .filter((el) => ROBOT_NAMES.test(attr(el, 'name') || ''))
+    .map((el) => ({ name: attr(el, 'name').toLowerCase(), content: attr(el, 'content'), inHead: !!el.closest('head') }));
 
   // Open Graph (property="og:*", also tolerate name="og:*")
   const og = [];
